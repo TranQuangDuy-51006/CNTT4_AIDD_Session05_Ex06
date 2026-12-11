@@ -76,21 +76,34 @@ createServer(async (request, response) => {
     if (!startTime || !endTime || endTime <= startTime) {
       return send(response, 400, {error: 'Thông tin chưa hợp lệ'});
     }
-    const existing = db
-      .prepare('SELECT id, room_id, owner, title, date FROM bookings WHERE id = ? AND cancelled_at IS NULL')
-      .get(id);
-    if (!existing) {
-      return send(response, 404, {error: 'Không tìm thấy'});
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = db
+        .prepare('SELECT id, room_id, owner, title, date FROM bookings WHERE id = ? AND cancelled_at IS NULL')
+        .get(id);
+      if (!existing) {
+        db.exec('ROLLBACK');
+        return send(response, 404, {error: 'Không tìm thấy'});
+      }
+      const clash = db
+        .prepare('SELECT id FROM bookings WHERE room_id = ? AND date = ? AND cancelled_at IS NULL AND id != ? AND start_time < ? AND end_time > ?')
+        .get(existing.room_id, existing.date, id, endTime, startTime);
+      if (clash) {
+        db.exec('ROLLBACK');
+        return send(response, 409, {error: 'Phòng đã có người đặt trong giờ này'});
+      }
+      db.prepare('UPDATE bookings SET cancelled_at = ? WHERE id = ? AND cancelled_at IS NULL')
+        .run(new Date().toISOString(), id);
+      const result = db
+        .prepare('INSERT INTO bookings (room_id, owner, title, date, start_time, end_time) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(existing.room_id, existing.owner, existing.title, existing.date, startTime, endTime);
+      const booking = db.prepare(`${BOOKING_SELECT} WHERE b.id = ?`).get(Number(result.lastInsertRowid));
+      db.exec('COMMIT');
+      return send(response, 200, {ok: true, booking});
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
     }
-    const clash = db
-      .prepare('SELECT id FROM bookings WHERE room_id = ? AND date = ? AND cancelled_at IS NULL AND id != ? AND start_time < ? AND end_time > ?')
-      .get(existing.room_id, existing.date, id, endTime, startTime);
-    if (clash) {
-      return send(response, 409, {error: 'Phòng đã có người đặt trong giờ này'});
-    }
-    db.prepare('UPDATE bookings SET start_time = ?, end_time = ? WHERE id = ?').run(startTime, endTime, id);
-    const booking = db.prepare(`${BOOKING_SELECT} WHERE b.id = ?`).get(id);
-    return send(response, 200, {ok: true, booking});
   }
   return send(response, 404, {error: 'Không tìm thấy'});
 }).listen(5191, () => console.log('API: http://localhost:5191'));
